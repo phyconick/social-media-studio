@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { toPng } from 'html-to-image';
 import {
   Download,
   Palette,
@@ -72,13 +73,30 @@ function titleCase(text) {
 }
 
 function extractTopic(brief) {
-  const cleaned = brief
-    .replace(/carousel|story|post|parents|kids|children|explain|about|why|how|end with|ready to post/gi, ' ')
+  const sentenceMatch = brief.match(/(?:about|on)\s+([^.!?]+)/i);
+  const rawTopic = sentenceMatch ? sentenceMatch[1] : brief;
+  const cleaned = rawTopic
+    .replace(/^(why|how)\s+/i, '')
+    .replace(/\b(explain|ready to post|end with|carousel|story|post)\b/gi, ' ')
     .replace(/[^\w\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const words = cleaned.split(' ').filter((word) => word.length > 3);
-  return words.slice(0, 5).join(' ') || 'learning confidence';
+
+  const words = cleaned.split(' ').filter(Boolean);
+  const compactWords = words.filter((word, index) => {
+    const previous = words[index - 1];
+    return previous?.toLowerCase() !== word.toLowerCase();
+  });
+
+  return compactWords.slice(0, 6).join(' ') || 'learning confidence';
+}
+
+function makeHookHeadline(topic) {
+  const normalized = topic.trim();
+  if (!normalized) return 'Why this matters';
+  if (/^(why|how)\b/i.test(normalized)) return titleCase(normalized);
+  if (/\bforget\b/i.test(normalized)) return `Why ${titleCase(normalized)}`;
+  return `Why ${titleCase(normalized)} matters`;
 }
 
 function makeContext(brief, brand) {
@@ -144,8 +162,8 @@ function makeSlides(context, brand) {
   return [
     {
       eyebrow: 'For parents',
-      headline: `Why ${hookTopic} matters`,
-      body: `The first step is naming the problem clearly. ${hookTopic} gets easier when parents know what to look for.`,
+      headline: makeHookHeadline(context.topic),
+      body: `The first step is naming the problem clearly. Children make faster progress when parents know what to look for.`,
       cta: 'Swipe for the simple fix',
       visual: 0,
       layout: 'hook',
@@ -215,76 +233,59 @@ function runStudioAgent(brief, brandKey) {
   return { brand, context, slides, steps };
 }
 
-function getDimensions(format) {
-  if (format === 'story') return { width: 405, height: 720, viewBox: '0 0 405 720' };
-  return { width: 520, height: 520, viewBox: '0 0 520 520' };
-}
-
-function escapeSvg(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function wrapText(text, maxChars) {
-  const words = String(text).split(' ');
-  const lines = [];
-  let current = '';
-  words.forEach((word) => {
-    const next = current ? `${current} ${word}` : word;
-    if (next.length > maxChars && current) {
-      lines.push(current);
-      current = word;
-    } else {
-      current = next;
-    }
-  });
-  if (current) lines.push(current);
-  return lines;
-}
-
-function downloadSvg(slide, index, brand, format) {
-  const { width, height, viewBox } = getDimensions(format);
-  const headlineLines = wrapText(slide.headline, format === 'story' ? 20 : 24);
-  const bodyLines = wrapText(slide.body, format === 'story' ? 30 : 38);
-  const image = visualBank[slide.visual % visualBank.length].url;
-  const svg = `
-<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${viewBox}">
-  <defs>
-    <linearGradient id="shade" x1="0" x2="1" y1="0" y2="1">
-      <stop offset="0%" stop-color="${brand.colors[0]}"/>
-      <stop offset="58%" stop-color="${brand.colors[3]}"/>
-      <stop offset="100%" stop-color="${brand.colors[1]}"/>
-    </linearGradient>
-  </defs>
-  <rect width="100%" height="100%" fill="url(#shade)"/>
-  <image href="${image}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="xMidYMid slice" opacity="0.34"/>
-  <rect x="28" y="${height - 232}" width="${width - 56}" height="184" rx="8" fill="#ffffff" opacity="0.92"/>
-  <text x="48" y="${height - 190}" font-family="Arial" font-size="16" font-weight="700" fill="${brand.colors[0]}">${escapeSvg(slide.eyebrow)}</text>
-  ${headlineLines
-    .slice(0, 3)
-    .map(
-      (line, lineIndex) =>
-        `<text x="48" y="${height - 148 + lineIndex * 34}" font-family="Arial" font-size="28" font-weight="800" fill="${brand.colors[3]}">${escapeSvg(line)}</text>`,
-    )
-    .join('')}
-  ${bodyLines
-    .slice(0, 3)
-    .map(
-      (line, lineIndex) =>
-        `<text x="48" y="${height - 48 + lineIndex * 22}" font-family="Arial" font-size="16" fill="${brand.colors[3]}">${escapeSvg(line)}</text>`,
-    )
-    .join('')}
-</svg>`;
-  const blob = new Blob([svg], { type: 'image/svg+xml' });
-  const url = URL.createObjectURL(blob);
+function triggerDownload(url, filename) {
   const link = document.createElement('a');
   link.href = url;
-  link.download = `social-slide-${index + 1}.svg`;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
   link.click();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => {
+    document.body.removeChild(link);
+  }, 1000);
+}
+
+async function downloadSlide(node, index) {
+  if (!node) return;
+
+  const pngUrl = await toPng(node, {
+    cacheBust: true,
+    pixelRatio: 2,
+    backgroundColor: 'transparent',
+  });
+
+  triggerDownload(pngUrl, `social-slide-${index + 1}.png`);
+}
+
+async function exportAllSlides(nodes) {
+  for (const [index, node] of nodes.entries()) {
+    await downloadSlide(node, index);
+    await new Promise((resolve) => window.setTimeout(resolve, 180));
+  }
+}
+
+function SlidePreview({ slide, brand, format, imageUrl, captureRef, exportMode = false }) {
+  return (
+    <article
+      ref={captureRef}
+      data-format={format}
+      className={`creative-slide ${slide.layout}${exportMode ? ' export-mode' : ''}`}
+      style={{
+        '--accent': brand.colors[0],
+        '--hot': brand.colors[1],
+        '--sun': brand.colors[2],
+        '--ink': brand.colors[3],
+        backgroundImage: `linear-gradient(135deg, rgba(15, 159, 143, .84), rgba(19, 32, 30, .72)), url(${imageUrl})`,
+      }}
+    >
+      <div className="slide-topline">{slide.eyebrow}</div>
+      <div className="slide-copy">
+        <h3>{slide.headline}</h3>
+        <p>{slide.body}</p>
+      </div>
+      <div className="slide-cta">{slide.cta}</div>
+    </article>
+  );
 }
 
 function App() {
@@ -294,9 +295,11 @@ function App() {
   const [slides, setSlides] = useState(studio.slides);
   const [selected, setSelected] = useState(0);
   const [generatedMessage, setGeneratedMessage] = useState('Ready to generate from your brief.');
+  const exportRefs = useRef([]);
 
   const aspectClass = studio.context.format === 'story' ? 'story' : 'square';
   const selectedSlide = slides[selected];
+  const selectedImageUrl = visualBank[selectedSlide.visual % visualBank.length].url;
 
   const imagePrompt = useMemo(() => {
     const visual = visualBank[selectedSlide.visual % visualBank.length];
@@ -339,8 +342,33 @@ function App() {
     );
   }
 
+  async function handleExportSlide() {
+    await downloadSlide(exportRefs.current[selected], selected);
+  }
+
+  async function handleExportAll() {
+    await exportAllSlides(exportRefs.current.slice(0, slides.length));
+  }
+
   return (
     <main className="app-shell">
+      <header className="top-navbar">
+        <div className="nav-brand">
+          <span className="nav-brand__icon" aria-hidden="true">
+            <Sparkles size={18} />
+          </span>
+          <span>Social Media Studio</span>
+        </div>
+
+        <button
+          className="nav-export-button"
+          onClick={handleExportAll}
+        >
+          <Download size={16} />
+          Export All
+        </button>
+      </header>
+
       <section className="workspace">
         <div className="brief-panel">
           <div className="brand-mark">
@@ -403,30 +431,19 @@ function App() {
               <p className="kicker">Editable preview</p>
               <h2>{slides.length} slide {studio.context.format}</h2>
             </div>
-            <button onClick={() => downloadSvg(selectedSlide, selected, studio.brand, studio.context.format)}>
+            <button onClick={handleExportSlide}>
               <Download size={17} />
               Export slide
             </button>
           </div>
 
           <div className={`creative-frame ${aspectClass}`}>
-            <article
-              className={`creative-slide ${selectedSlide.layout}`}
-              style={{
-                '--accent': studio.brand.colors[0],
-                '--hot': studio.brand.colors[1],
-                '--sun': studio.brand.colors[2],
-                '--ink': studio.brand.colors[3],
-                backgroundImage: `linear-gradient(135deg, rgba(15, 159, 143, .84), rgba(19, 32, 30, .72)), url(${visualBank[selectedSlide.visual % visualBank.length].url})`,
-              }}
-            >
-              <div className="slide-topline">{selectedSlide.eyebrow}</div>
-              <div className="slide-copy">
-                <h3>{selectedSlide.headline}</h3>
-                <p>{selectedSlide.body}</p>
-              </div>
-              <div className="slide-cta">{selectedSlide.cta}</div>
-            </article>
+            <SlidePreview
+              slide={selectedSlide}
+              brand={studio.brand}
+              format={studio.context.format}
+              imageUrl={selectedImageUrl}
+            />
           </div>
 
           <div className="filmstrip">
@@ -506,6 +523,22 @@ function App() {
           </div>
         </aside>
       </section>
+
+      <div className="export-stage" aria-hidden="true">
+        {slides.map((slide, index) => (
+          <SlidePreview
+            key={`export-${slide.headline}-${index}`}
+            slide={slide}
+            brand={studio.brand}
+            format={studio.context.format}
+            imageUrl={visualBank[slide.visual % visualBank.length].url}
+            exportMode
+            captureRef={(node) => {
+              exportRefs.current[index] = node;
+            }}
+          />
+        ))}
+      </div>
     </main>
   );
 }
